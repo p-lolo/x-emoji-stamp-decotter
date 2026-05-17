@@ -1,0 +1,15 @@
+node_modules
+dist
+.firebase
+.firebase/
+firebase-debug.log
+firebase-debug.*.log
+.runtimeconfig.json
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts
+.env
+.env.*
+*.local
+docs/github-publication-checklist.md
+AGENTS.md
