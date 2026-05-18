@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Github } from "lucide-react";
 import {
   EditorCanvas,
   type EditorCanvasHandle,
@@ -195,11 +196,13 @@ export function App() {
           利用規約・免責
         </a>
         <a
+          aria-label="GitHubでソースコードを見る"
+          className="app-footer-icon-link"
           href="https://github.com/p-lolo/x-emoji-stamp-decotter"
           target="_blank"
           rel="noreferrer"
         >
-          GitHub
+          <Github aria-hidden="true" size={18} />
         </a>
       </footer>
     </main>

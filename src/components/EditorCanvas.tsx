@@ -17,6 +17,7 @@ import {
   Transformer,
 } from "react-konva";
 import {
+  ALL_EMOJI_SECTIONS,
   EMOJI_CATEGORIES,
   type EmojiCategoryId,
 } from "../data/emojiCategories";
@@ -724,6 +725,7 @@ function EmojiStampSheet({
     EMOJI_CATEGORIES.find((category) => category.id === activeCategoryId) ??
     EMOJI_CATEGORIES[0];
   const shouldShowRecentEmojis = activeCategory.id === "おすすめ";
+  const shouldShowAllEmojiSections = activeCategory.id === "すべて";
   const categoryEmojis = shouldShowRecentEmojis
     ? activeCategory.emojis.filter((emoji) => !recentEmojis.includes(emoji))
     : activeCategory.emojis;
@@ -766,16 +768,34 @@ function EmojiStampSheet({
           ))}
         </div>
         <div className="emoji-grid" aria-label={`${activeCategory.id}の絵文字`}>
-          {visibleEmojis.map((emoji) => (
-            <button
-              className="emoji-grid-button"
-              key={`${activeCategory.id}-${emoji}`}
-              type="button"
-              onClick={() => onAddStamp(emoji)}
-            >
-              {emoji}
-            </button>
-          ))}
+          {shouldShowAllEmojiSections
+            ? ALL_EMOJI_SECTIONS.map((section) => (
+                <div className="emoji-section" key={section.id}>
+                  <h3 className="emoji-section-title">{section.id}</h3>
+                  <div className="emoji-section-grid">
+                    {section.emojis.map((emoji) => (
+                      <button
+                        className="emoji-grid-button"
+                        key={`${section.id}-${emoji}`}
+                        type="button"
+                        onClick={() => onAddStamp(emoji)}
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))
+            : visibleEmojis.map((emoji) => (
+                <button
+                  className="emoji-grid-button"
+                  key={`${activeCategory.id}-${emoji}`}
+                  type="button"
+                  onClick={() => onAddStamp(emoji)}
+                >
+                  {emoji}
+                </button>
+              ))}
         </div>
       </div>
     </div>
