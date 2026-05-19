@@ -287,6 +287,82 @@ p {
   touch-action: pan-y;
 }
 
+.canvas-frame-editing {
+  display: grid;
+  min-height: 180px;
+  width: 100%;
+  place-items: center;
+  color: #66706a;
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.precision-edit-button {
+  min-height: 44px;
+  background: #3d5149;
+}
+
+.precision-edit-modal {
+  position: fixed;
+  z-index: 30;
+  inset: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  padding: max(12px, env(safe-area-inset-top)) 0
+    calc(12px + env(safe-area-inset-bottom));
+  background: rgba(246, 244, 239, 0.98);
+  overscroll-behavior: contain;
+  touch-action: none;
+}
+
+.precision-edit-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 0 12px;
+}
+
+.precision-edit-close-button {
+  min-height: 42px;
+  padding: 0 16px;
+  background: #2f7d5f;
+}
+
+.precision-edit-canvas {
+  display: grid;
+  min-height: 0;
+  place-items: center;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.precision-edit-canvas .konva-stage {
+  border-radius: 0;
+}
+
+.precision-edit-footer {
+  display: grid;
+  gap: 8px;
+  padding: 0 12px;
+}
+
+.precision-add-emoji-button {
+  min-height: 46px;
+  background: #2f7d5f;
+}
+
+.precision-edit-hint {
+  padding: 10px 12px;
+  border: 1px solid #d8ddd6;
+  border-radius: 8px;
+  background: #fffefa;
+  color: #27342f;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
 .editor-status {
   display: grid;
   min-height: 240px;
@@ -330,7 +406,6 @@ p {
 
 .image-adjustment-panel {
   display: grid;
-  gap: 10px;
   overflow: hidden;
   border: 1px solid #d8ddd6;
   border-radius: 8px;
@@ -339,7 +414,7 @@ p {
 
 .image-adjustment-summary-row {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) auto 24px;
+  grid-template-columns: 36px minmax(0, 1fr) 24px;
   gap: 10px;
   align-items: center;
   padding: 10px 12px;
@@ -372,16 +447,6 @@ p {
   color: #27342f;
   font-size: 0.86rem;
   font-weight: 700;
-}
-
-.image-adjustment-summary-status {
-  padding: 3px 7px;
-  border-radius: 999px;
-  background: #e8f0eb;
-  color: #245941;
-  font-size: 0.68rem;
-  font-weight: 800;
-  white-space: nowrap;
 }
 
 .image-adjustment-chevron {
@@ -548,31 +613,6 @@ p {
   color: #dbe3dc;
 }
 
-.emoji-help {
-  margin-bottom: 2px;
-  color: #27342f;
-  font-size: 0.86rem;
-  font-weight: 700;
-}
-
-.emoji-picker-entry {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 10px;
-  align-items: center;
-  margin-bottom: 12px;
-}
-
-.emoji-picker-summary {
-  font-size: 0.8rem;
-}
-
-.open-emoji-sheet-button {
-  min-height: 48px;
-  padding: 0 14px;
-  background: #2f7d5f;
-}
-
 .emoji-category-tabs {
   display: flex;
   gap: 8px;
@@ -605,7 +645,7 @@ p {
 
 .emoji-sheet-backdrop {
   position: fixed;
-  z-index: 20;
+  z-index: 40;
   inset: 0;
   display: grid;
   align-items: end;
@@ -617,7 +657,7 @@ p {
 
 .emoji-sheet {
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: auto auto auto minmax(0, 1fr);
   height: min(72dvh, 620px);
   max-height: calc(100dvh - env(safe-area-inset-top) - 20px);
   width: min(100%, 560px);

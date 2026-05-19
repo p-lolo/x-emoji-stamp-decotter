@@ -101,7 +101,19 @@ type StampTouchGesture = {
   startY: number;
 };
 
+type BaseTouchGesture = {
+  focalX: number;
+  focalY: number;
+  startCenter: TouchPoint;
+  startDistance: number;
+  startScale: number;
+};
+
 const FALLBACK_SIZE: CanvasSize = { width: 320, height: 240 };
+const DEFAULT_PRECISION_VIEW = { scale: 1, x: 0, y: 0 };
+const MIN_PRECISION_SCALE = 1;
+const MIN_RUBBER_BAND_SCALE = 0.84;
+const MAX_PRECISION_SCALE = 4;
 const INITIAL_STAMP_SIZE = 68;
 const MIN_STAMP_SIZE = 24;
 const STAMP_NODE_ID_PREFIX = "emoji-stamp-";
@@ -149,10 +161,16 @@ const CROP_ASPECT_OPTIONS: Array<{
 export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
   function EditorCanvas({ photoName, photoUrl, onImageError }, ref) {
     const frameRef = useRef<HTMLDivElement | null>(null);
+    const precisionCanvasRef = useRef<HTMLDivElement | null>(null);
     const stageRef = useRef<Konva.Stage | null>(null);
+    const previousImageStageSizeRef = useRef<CanvasSize | null>(null);
     const touchGestureRef = useRef<StampTouchGesture | null>(null);
+    const baseTouchGestureRef = useRef<BaseTouchGesture | null>(null);
+    const precisionSettleAnimationRef = useRef<number | null>(null);
     const ignoreNextTapRef = useRef(false);
     const [frameWidth, setFrameWidth] = useState(FALLBACK_SIZE.width);
+    const [precisionCanvasSize, setPrecisionCanvasSize] =
+      useState<CanvasSize>(FALLBACK_SIZE);
     const [image, setImage] = useState<HTMLImageElement | null>(null);
     const [adjustedImage, setAdjustedImage] =
       useState<HTMLImageElement | HTMLCanvasElement | null>(null);
@@ -168,6 +186,8 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
     const [hasError, setHasError] = useState(false);
     const [stamps, setStamps] = useState<EmojiStamp[]>([]);
     const [selectedStampId, setSelectedStampId] = useState<string | null>(null);
+    const [isPrecisionEditOpen, setIsPrecisionEditOpen] = useState(false);
+    const [precisionView, setPrecisionView] = useState(DEFAULT_PRECISION_VIEW);
     const [isEmojiSheetOpen, setIsEmojiSheetOpen] = useState(false);
     const [emojiDesignId, setEmojiDesignId] = useState<EmojiDesignId>(() =>
       loadEmojiDesignId(),
@@ -200,6 +220,8 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
     useEffect(() => {
       setStamps([]);
       setSelectedStampId(null);
+      setIsPrecisionEditOpen(false);
+      setPrecisionView(DEFAULT_PRECISION_VIEW);
       setImageAdjustments(DEFAULT_IMAGE_ADJUSTMENTS);
       setDraftImageAdjustments(DEFAULT_IMAGE_ADJUSTMENTS);
       setCropSettings(DEFAULT_CROP_SETTINGS);
@@ -249,6 +271,36 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
     }, [onImageError, photoUrl]);
 
     useEffect(() => {
+      const precisionCanvas = precisionCanvasRef.current;
+
+      if (!precisionCanvas) {
+        return;
+      }
+
+      const updatePrecisionCanvasSize = () => {
+        const rect = precisionCanvas.getBoundingClientRect();
+
+        setPrecisionCanvasSize({
+          width: Math.max(1, Math.round(rect.width)),
+          height: Math.max(1, Math.round(rect.height)),
+        });
+      };
+
+      updatePrecisionCanvasSize();
+
+      if (typeof ResizeObserver === "undefined") {
+        window.addEventListener("resize", updatePrecisionCanvasSize);
+        return () =>
+          window.removeEventListener("resize", updatePrecisionCanvasSize);
+      }
+
+      const observer = new ResizeObserver(updatePrecisionCanvasSize);
+      observer.observe(precisionCanvas);
+
+      return () => observer.disconnect();
+    }, [isPrecisionEditOpen]);
+
+    useEffect(() => {
       if (!image) {
         setAdjustedImage(null);
         return;
@@ -265,7 +317,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
       return getCropRect(image, cropSettings);
     }, [cropSettings, image]);
 
-    const stageSize = useMemo<CanvasSize>(() => {
+    const imageStageSize = useMemo<CanvasSize>(() => {
       if (!image || !cropRect) {
         return FALLBACK_SIZE;
       }
@@ -279,6 +331,131 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
         height: Math.round(height),
       };
     }, [cropRect, frameWidth, image]);
+
+    const stageSize = isPrecisionEditOpen
+      ? precisionCanvasSize
+      : imageStageSize;
+
+    const precisionBaseScale = useMemo(() => {
+      if (!isPrecisionEditOpen) {
+        return 1;
+      }
+
+      return Math.min(
+        stageSize.width / imageStageSize.width,
+        stageSize.height / imageStageSize.height,
+      );
+    }, [
+      imageStageSize.height,
+      imageStageSize.width,
+      isPrecisionEditOpen,
+      stageSize.height,
+      stageSize.width,
+    ]);
+
+    const contentOffset = useMemo(
+      () =>
+        isPrecisionEditOpen
+          ? {
+              x: Math.round(
+                (stageSize.width - imageStageSize.width * precisionBaseScale) /
+                  2,
+              ),
+              y: Math.round(
+                (stageSize.height -
+                  imageStageSize.height * precisionBaseScale) /
+                  2,
+              ),
+            }
+          : { x: 0, y: 0 },
+      [
+        imageStageSize.height,
+        imageStageSize.width,
+        isPrecisionEditOpen,
+        precisionBaseScale,
+        stageSize.height,
+        stageSize.width,
+      ],
+    );
+
+    const editorViewScale = isPrecisionEditOpen
+      ? precisionBaseScale * precisionView.scale
+      : 1;
+
+    const cancelPrecisionSettleAnimation = useCallback(() => {
+      if (precisionSettleAnimationRef.current === null) {
+        return;
+      }
+
+      cancelAnimationFrame(precisionSettleAnimationRef.current);
+      precisionSettleAnimationRef.current = null;
+    }, []);
+
+    const settlePrecisionView = useCallback(
+      (fromView: typeof DEFAULT_PRECISION_VIEW) => {
+        cancelPrecisionSettleAnimation();
+
+        const startedAt = performance.now();
+        const duration = 260;
+
+        const tick = (now: number) => {
+          const progress = Math.min(1, (now - startedAt) / duration);
+          const easedProgress = 1 - Math.pow(1 - progress, 3);
+
+          setPrecisionView({
+            scale:
+              fromView.scale +
+              (DEFAULT_PRECISION_VIEW.scale - fromView.scale) * easedProgress,
+            x: fromView.x + (DEFAULT_PRECISION_VIEW.x - fromView.x) * easedProgress,
+            y: fromView.y + (DEFAULT_PRECISION_VIEW.y - fromView.y) * easedProgress,
+          });
+
+          if (progress < 1) {
+            precisionSettleAnimationRef.current = requestAnimationFrame(tick);
+            return;
+          }
+
+          precisionSettleAnimationRef.current = null;
+          setPrecisionView(DEFAULT_PRECISION_VIEW);
+        };
+
+        precisionSettleAnimationRef.current = requestAnimationFrame(tick);
+      },
+      [cancelPrecisionSettleAnimation],
+    );
+
+    useEffect(
+      () => () => {
+        cancelPrecisionSettleAnimation();
+      },
+      [cancelPrecisionSettleAnimation],
+    );
+
+    useEffect(() => {
+      const previousImageStageSize = previousImageStageSizeRef.current;
+      previousImageStageSizeRef.current = imageStageSize;
+
+      if (
+        !previousImageStageSize ||
+        previousImageStageSize.width === imageStageSize.width &&
+        previousImageStageSize.height === imageStageSize.height
+      ) {
+        return;
+      }
+
+      const scaleX = imageStageSize.width / previousImageStageSize.width;
+      const scaleY = imageStageSize.height / previousImageStageSize.height;
+      const scale = Math.min(scaleX, scaleY);
+
+      setStamps((currentStamps) =>
+        currentStamps.map((stamp) => ({
+          ...stamp,
+          scale: stamp.scale * scale,
+          x: stamp.x * scaleX,
+          y: stamp.y * scaleY,
+        })),
+      );
+    }, [imageStageSize]);
 
     const updateStamp = useCallback(
       (id: string, patch: Partial<Omit<EmojiStamp, "id" | "emoji">>) => {
@@ -301,21 +478,49 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
           typeof crypto !== "undefined" && "randomUUID" in crypto
             ? crypto.randomUUID()
             : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        const stampX = isPrecisionEditOpen
+          ? clamp(
+              (stageSize.width / 2 - contentOffset.x - precisionView.x) /
+                editorViewScale,
+              0,
+              imageStageSize.width,
+            )
+          : imageStageSize.width / 2;
+        const stampY = isPrecisionEditOpen
+          ? clamp(
+              (stageSize.height / 2 - contentOffset.y - precisionView.y) /
+                editorViewScale,
+              0,
+              imageStageSize.height,
+            )
+          : imageStageSize.height / 2;
 
         setStamps((currentStamps) => [
           ...currentStamps,
           {
             id,
             emoji,
-            x: stageSize.width / 2,
-            y: stageSize.height / 2,
+            x: stampX,
+            y: stampY,
             scale: 1,
             rotation: 0,
           },
         ]);
         setSelectedStampId(id);
       },
-      [image, stageSize.height, stageSize.width],
+      [
+        contentOffset.x,
+        contentOffset.y,
+        editorViewScale,
+        image,
+        imageStageSize.height,
+        imageStageSize.width,
+        isPrecisionEditOpen,
+        precisionView.x,
+        precisionView.y,
+        stageSize.height,
+        stageSize.width,
+      ],
     );
 
     const handleEmojiPicked = useCallback(
@@ -385,6 +590,18 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
       [selectedStampId],
     );
 
+    const openPrecisionEdit = useCallback(() => {
+      cancelPrecisionSettleAnimation();
+      setPrecisionView(DEFAULT_PRECISION_VIEW);
+      setIsPrecisionEditOpen(true);
+    }, [cancelPrecisionSettleAnimation]);
+
+    const closePrecisionEdit = useCallback(() => {
+      cancelPrecisionSettleAnimation();
+      setIsPrecisionEditOpen(false);
+      setPrecisionView(DEFAULT_PRECISION_VIEW);
+    }, [cancelPrecisionSettleAnimation]);
+
     const handleStageTouchStart = useCallback(
       (event: Konva.KonvaEventObject<TouchEvent>) => {
         if (event.evt.touches.length < 2) {
@@ -394,8 +611,30 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
 
         const targetStampId = getStampIdFromTarget(event.target);
         const activeStampId = targetStampId ?? selectedStampId;
+        const touchGeometry = getTouchGeometry(event);
 
         if (!activeStampId) {
+          if (isPrecisionEditOpen && touchGeometry) {
+            event.evt.preventDefault();
+            cancelPrecisionSettleAnimation();
+            ignoreNextTapRef.current = true;
+            baseTouchGestureRef.current = {
+              focalX:
+                (touchGeometry.center.x -
+                  contentOffset.x -
+                  precisionView.x) /
+                editorViewScale,
+              focalY:
+                (touchGeometry.center.y -
+                  contentOffset.y -
+                  precisionView.y) /
+                editorViewScale,
+              startCenter: touchGeometry.center,
+              startDistance: touchGeometry.distance,
+              startScale: precisionView.scale,
+            };
+          }
+
           return;
         }
 
@@ -406,8 +645,6 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
         const selectedStamp = stamps.find(
           (stamp) => stamp.id === activeStampId,
         );
-        const touchGeometry = getTouchGeometry(event);
-
         if (!selectedStamp || !touchGeometry) {
           return;
         }
@@ -426,14 +663,26 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
           startY: selectedStamp.y,
         };
       },
-      [selectedStampId, stamps],
+      [
+        cancelPrecisionSettleAnimation,
+        contentOffset.x,
+        contentOffset.y,
+        editorViewScale,
+        isPrecisionEditOpen,
+        precisionView.scale,
+        precisionView.x,
+        precisionView.y,
+        selectedStampId,
+        stamps,
+      ],
     );
 
     const handleStageTouchMove = useCallback(
       (event: Konva.KonvaEventObject<TouchEvent>) => {
         const gesture = touchGestureRef.current;
+        const baseGesture = baseTouchGestureRef.current;
 
-        if (!gesture || event.evt.touches.length < 2) {
+        if ((!gesture && !baseGesture) || event.evt.touches.length < 2) {
           return;
         }
 
@@ -445,6 +694,31 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
 
         event.evt.preventDefault();
 
+        if (baseGesture) {
+          const rawScale =
+            baseGesture.startScale *
+            (touchGeometry.distance / baseGesture.startDistance);
+          const nextScale = getRubberBandPrecisionScale(rawScale);
+          const nextEditorViewScale = precisionBaseScale * nextScale;
+
+          setPrecisionView({
+            scale: nextScale,
+            x:
+              touchGeometry.center.x -
+              contentOffset.x -
+              baseGesture.focalX * nextEditorViewScale,
+            y:
+              touchGeometry.center.y -
+              contentOffset.y -
+              baseGesture.focalY * nextEditorViewScale,
+          });
+          return;
+        }
+
+        if (!gesture) {
+          return;
+        }
+
         updateStamp(gesture.stampId, {
           rotation:
             gesture.startRotation + touchGeometry.angle - gesture.startAngle,
@@ -453,20 +727,33 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
             gesture.startScale *
               (touchGeometry.distance / gesture.startDistance),
           ),
-          x: gesture.startX + touchGeometry.center.x - gesture.startCenter.x,
-          y: gesture.startY + touchGeometry.center.y - gesture.startCenter.y,
+          x:
+            gesture.startX +
+            (touchGeometry.center.x - gesture.startCenter.x) / editorViewScale,
+          y:
+            gesture.startY +
+            (touchGeometry.center.y - gesture.startCenter.y) / editorViewScale,
         });
       },
-      [updateStamp],
+      [contentOffset.x, contentOffset.y, editorViewScale, precisionBaseScale, updateStamp],
     );
 
     const handleStageTouchEnd = useCallback(
       (event: Konva.KonvaEventObject<TouchEvent>) => {
         if (event.evt.touches.length < 2) {
+          const shouldSettleBaseView =
+            baseTouchGestureRef.current !== null &&
+            precisionView.scale <= MIN_PRECISION_SCALE;
+
           touchGestureRef.current = null;
+          baseTouchGestureRef.current = null;
+
+          if (shouldSettleBaseView) {
+            settlePrecisionView(precisionView);
+          }
         }
       },
-      [],
+      [precisionView, settlePrecisionView],
     );
 
     const handleEmojiDesignSelected = useCallback((designId: EmojiDesignId) => {
@@ -556,13 +843,26 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
           onTouchEnd={handleStageTouchEnd}
           onTouchCancel={handleStageTouchEnd}
         >
-          <Layer>
+          <Layer
+            scaleX={editorViewScale}
+            scaleY={editorViewScale}
+            x={
+              isPrecisionEditOpen
+                ? contentOffset.x + precisionView.x
+                : contentOffset.x
+            }
+            y={
+              isPrecisionEditOpen
+                ? contentOffset.y + precisionView.y
+                : contentOffset.y
+            }
+          >
             <KonvaImage
               image={adjustedImage ?? image}
               crop={cropRect ?? undefined}
               preventDefault={false}
-              width={stageSize.width}
-              height={stageSize.height}
+              width={imageStageSize.width}
+              height={imageStageSize.height}
               onMouseDown={() => {
                 setSelectedStampId(null);
               }}
@@ -625,11 +925,86 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
 
         <div className="canvas-frame" ref={frameRef}>
           {photoUrl && image ? (
-            editorStage
+            isPrecisionEditOpen ? (
+              <div className="canvas-frame-editing">細かく編集中</div>
+            ) : (
+              editorStage
+            )
           ) : (
             <CanvasStatus isError={hasError} isLoading={isLoading} />
           )}
         </div>
+
+        {image ? (
+          <button
+            className="precision-edit-button"
+            type="button"
+            onClick={openPrecisionEdit}
+          >
+            画面いっぱいで細かく編集
+          </button>
+        ) : null}
+
+        {isPrecisionEditOpen ? (
+          <div className="precision-edit-modal" role="dialog" aria-modal="true">
+            <div className="precision-edit-header">
+              <h2>細かく編集</h2>
+              <button
+                className="precision-edit-close-button"
+                type="button"
+                onClick={closePrecisionEdit}
+              >
+                完了
+              </button>
+            </div>
+            <div className="precision-edit-canvas" ref={precisionCanvasRef}>
+              {editorStage}
+            </div>
+            <div className="precision-edit-footer">
+              <button
+                className="precision-add-emoji-button"
+                disabled={!image}
+                type="button"
+                onClick={() => setIsEmojiSheetOpen(true)}
+              >
+                <SmilePlus aria-hidden="true" size={18} />
+                絵文字を追加
+              </button>
+              {selectedStampId ? (
+                <div className="selected-stamp-toolbar" aria-label="選択中スタンプ操作">
+                  <button
+                    className="layer-order-button"
+                    type="button"
+                    onClick={() => moveSelectedStampLayer("backward")}
+                  >
+                    <ArrowDown aria-hidden="true" size={18} />
+                    背面へ
+                  </button>
+                  <button
+                    className="layer-order-button"
+                    type="button"
+                    onClick={() => moveSelectedStampLayer("forward")}
+                  >
+                    <ArrowUp aria-hidden="true" size={18} />
+                    前面へ
+                  </button>
+                  <button
+                    className="delete-stamp-button"
+                    type="button"
+                    onClick={deleteSelectedStamp}
+                  >
+                    <Trash2 aria-hidden="true" size={18} />
+                    削除
+                  </button>
+                </div>
+              ) : (
+                <p className="precision-edit-hint">
+                  2本指で写真を拡大・移動できます。スタンプをタップすると位置調整できます。
+                </p>
+              )}
+            </div>
+          </div>
+        ) : null}
 
         {image ? (
           <ImageAdjustmentControls
@@ -646,7 +1021,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
           />
         ) : null}
 
-        {selectedStampId ? (
+        {selectedStampId && !isPrecisionEditOpen ? (
           <div className="selected-stamp-toolbar" aria-label="選択中スタンプ操作">
             <button
               className="layer-order-button"
@@ -675,34 +1050,14 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
           </div>
         ) : null}
 
-        <div>
-          <div className="emoji-picker-entry">
-            <div>
-              <p className="emoji-help">絵文字スタンプを追加</p>
-              <p className="emoji-picker-summary">
-                追加したスタンプは、写真の上で自由に動かせます。
-              </p>
-            </div>
-            <button
-              className="open-emoji-sheet-button"
-              disabled={!image}
-              type="button"
-              onClick={() => setIsEmojiSheetOpen(true)}
-            >
-              絵文字を選ぶ
-            </button>
-          </div>
-          <EmojiDesignSettings
-            selectedDesignId={emojiDesignId}
-            onSelectDesign={handleEmojiDesignSelected}
-          />
-        </div>
         {isEmojiSheetOpen ? (
           <EmojiStampSheet
             activeCategoryId={activeCategoryId}
             recentEmojis={recentEmojis}
+            selectedDesignId={emojiDesignId}
             onAddStamp={handleEmojiPicked}
             onClose={() => setIsEmojiSheetOpen(false)}
+            onSelectDesign={handleEmojiDesignSelected}
             onSelectCategory={setActiveCategoryId}
           />
         ) : null}
@@ -747,7 +1102,6 @@ function ImageAdjustmentControls({
     cropSettings.offsetX !== 0 ||
     cropSettings.offsetY !== 0 ||
     cropSettings.zoom !== 0;
-  const hasAnyAdjustment = hasAdjustment || hasCropAdjustment;
 
   return (
     <details
@@ -762,9 +1116,6 @@ function ImageAdjustmentControls({
         <div className="image-adjustment-summary-copy">
           <p className="image-adjustment-title">写真を調整</p>
         </div>
-        <span className="image-adjustment-summary-status">
-          {isOpen ? "調整中" : hasAnyAdjustment ? "調整済み" : "未調整"}
-        </span>
         <ChevronDown
           aria-hidden="true"
           className="image-adjustment-chevron"
@@ -1073,16 +1424,20 @@ function EmojiDesignSettings({
 type EmojiStampSheetProps = {
   activeCategoryId: EmojiCategoryId;
   recentEmojis: string[];
+  selectedDesignId: EmojiDesignId;
   onAddStamp: (emoji: string) => void;
   onClose: () => void;
+  onSelectDesign: (designId: EmojiDesignId) => void;
   onSelectCategory: (categoryId: EmojiCategoryId) => void;
 };
 
 function EmojiStampSheet({
   activeCategoryId,
   recentEmojis,
+  selectedDesignId,
   onAddStamp,
   onClose,
+  onSelectDesign,
   onSelectCategory,
 }: EmojiStampSheetProps) {
   const activeCategory =
@@ -1115,6 +1470,10 @@ function EmojiStampSheet({
             <X aria-hidden="true" size={20} />
           </button>
         </div>
+        <EmojiDesignSettings
+          selectedDesignId={selectedDesignId}
+          onSelectDesign={onSelectDesign}
+        />
         <div className="emoji-category-tabs" aria-label="絵文字カテゴリ">
           {EMOJI_CATEGORIES.map((category) => (
             <button
@@ -1399,6 +1758,19 @@ function clamp01(value: number) {
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
+}
+
+function getRubberBandPrecisionScale(rawScale: number) {
+  if (rawScale >= MIN_PRECISION_SCALE) {
+    return clamp(rawScale, MIN_PRECISION_SCALE, MAX_PRECISION_SCALE);
+  }
+
+  const underScale = MIN_PRECISION_SCALE - rawScale;
+  return clamp(
+    MIN_PRECISION_SCALE - underScale * 0.36,
+    MIN_RUBBER_BAND_SCALE,
+    MIN_PRECISION_SCALE,
+  );
 }
 
 function getStampNodeId(stampId: string) {
