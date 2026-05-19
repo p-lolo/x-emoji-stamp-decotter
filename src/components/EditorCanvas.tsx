@@ -8,7 +8,15 @@ import {
   useState,
 } from "react";
 import type Konva from "konva";
-import { ArrowDown, ArrowUp, SmilePlus, Trash2, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  SlidersHorizontal,
+  SmilePlus,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   Image as KonvaImage,
   Layer,
@@ -53,6 +61,30 @@ type EmojiStamp = {
   rotation: number;
 };
 
+type ImageAdjustments = {
+  brightness: number;
+  contrast: number;
+  highlights: number;
+  saturation: number;
+  shadows: number;
+};
+
+type CropAspectId = "original" | "square" | "portrait45" | "portrait34" | "wide";
+
+type CropSettings = {
+  aspectId: CropAspectId;
+  offsetX: number;
+  offsetY: number;
+  zoom: number;
+};
+
+type CropRect = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
 type TouchPoint = {
   x: number;
   y: number;
@@ -76,6 +108,43 @@ const STAMP_NODE_ID_PREFIX = "emoji-stamp-";
 const RECENT_EMOJI_KEY = "x-emoji-stamp-recent-emojis";
 const RECENT_EMOJI_LIMIT = 18;
 const EMOJI_DESIGN_KEY = "x-emoji-stamp-emoji-design";
+const DEFAULT_IMAGE_ADJUSTMENTS: ImageAdjustments = {
+  brightness: 0,
+  contrast: 0,
+  highlights: 0,
+  saturation: 0,
+  shadows: 0,
+};
+
+const DEFAULT_CROP_SETTINGS: CropSettings = {
+  aspectId: "original",
+  offsetX: 0,
+  offsetY: 0,
+  zoom: 0,
+};
+
+const IMAGE_ADJUSTMENT_CONTROLS: Array<{
+  id: keyof ImageAdjustments;
+  label: string;
+}> = [
+  { id: "brightness", label: "明るさ" },
+  { id: "contrast", label: "コントラスト" },
+  { id: "saturation", label: "彩度" },
+  { id: "highlights", label: "ハイライト" },
+  { id: "shadows", label: "シャドウ" },
+];
+
+const CROP_ASPECT_OPTIONS: Array<{
+  id: CropAspectId;
+  label: string;
+  ratio: number | null;
+}> = [
+  { id: "original", label: "元の比率", ratio: null },
+  { id: "square", label: "正方形", ratio: 1 },
+  { id: "portrait45", label: "縦長 4:5", ratio: 4 / 5 },
+  { id: "portrait34", label: "縦長 3:4", ratio: 3 / 4 },
+  { id: "wide", label: "横長 16:9", ratio: 16 / 9 },
+];
 
 export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
   function EditorCanvas({ photoName, photoUrl, onImageError }, ref) {
@@ -85,6 +154,16 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
     const ignoreNextTapRef = useRef(false);
     const [frameWidth, setFrameWidth] = useState(FALLBACK_SIZE.width);
     const [image, setImage] = useState<HTMLImageElement | null>(null);
+    const [adjustedImage, setAdjustedImage] =
+      useState<HTMLImageElement | HTMLCanvasElement | null>(null);
+    const [imageAdjustments, setImageAdjustments] = useState<ImageAdjustments>(
+      DEFAULT_IMAGE_ADJUSTMENTS,
+    );
+    const [draftImageAdjustments, setDraftImageAdjustments] =
+      useState<ImageAdjustments>(DEFAULT_IMAGE_ADJUSTMENTS);
+    const [cropSettings, setCropSettings] =
+      useState<CropSettings>(DEFAULT_CROP_SETTINGS);
+    const [isImageAdjustmentOpen, setIsImageAdjustmentOpen] = useState(false);
     const [isLoading, setIsLoading] = useState(false);
     const [hasError, setHasError] = useState(false);
     const [stamps, setStamps] = useState<EmojiStamp[]>([]);
@@ -121,9 +200,14 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
     useEffect(() => {
       setStamps([]);
       setSelectedStampId(null);
+      setImageAdjustments(DEFAULT_IMAGE_ADJUSTMENTS);
+      setDraftImageAdjustments(DEFAULT_IMAGE_ADJUSTMENTS);
+      setCropSettings(DEFAULT_CROP_SETTINGS);
+      setIsImageAdjustmentOpen(false);
 
       if (!photoUrl) {
         setImage(null);
+        setAdjustedImage(null);
         setIsLoading(false);
         setHasError(false);
         return;
@@ -142,6 +226,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
         }
 
         setImage(nextImage);
+        setAdjustedImage(nextImage);
         setIsLoading(false);
       };
 
@@ -163,12 +248,29 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
       };
     }, [onImageError, photoUrl]);
 
-    const stageSize = useMemo<CanvasSize>(() => {
+    useEffect(() => {
       if (!image) {
+        setAdjustedImage(null);
+        return;
+      }
+
+      setAdjustedImage(applyImageAdjustments(image, imageAdjustments));
+    }, [image, imageAdjustments]);
+
+    const cropRect = useMemo<CropRect | null>(() => {
+      if (!image) {
+        return null;
+      }
+
+      return getCropRect(image, cropSettings);
+    }, [cropSettings, image]);
+
+    const stageSize = useMemo<CanvasSize>(() => {
+      if (!image || !cropRect) {
         return FALLBACK_SIZE;
       }
 
-      const aspectRatio = image.naturalWidth / image.naturalHeight;
+      const aspectRatio = cropRect.width / cropRect.height;
       const width = frameWidth;
       const height = width / aspectRatio;
 
@@ -176,7 +278,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
         width: Math.round(width),
         height: Math.round(height),
       };
-    }, [frameWidth, image]);
+    }, [cropRect, frameWidth, image]);
 
     const updateStamp = useCallback(
       (id: string, patch: Partial<Omit<EmojiStamp, "id" | "emoji">>) => {
@@ -372,6 +474,121 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
       saveEmojiDesignId(designId);
     }, []);
 
+    const handleImageAdjustmentChange = useCallback(
+      (adjustmentId: keyof ImageAdjustments, value: number) => {
+        setDraftImageAdjustments((currentAdjustments) => ({
+          ...currentAdjustments,
+          [adjustmentId]: value,
+        }));
+      },
+      [],
+    );
+
+    const applyImageAdjustmentChange = useCallback(
+      (adjustmentId: keyof ImageAdjustments, value: number) => {
+        setDraftImageAdjustments((currentAdjustments) => ({
+          ...currentAdjustments,
+          [adjustmentId]: value,
+        }));
+        setImageAdjustments((currentAdjustments) => ({
+          ...currentAdjustments,
+          [adjustmentId]: value,
+        }));
+      },
+      [],
+    );
+
+    const resetImageAdjustments = useCallback(() => {
+      setImageAdjustments(DEFAULT_IMAGE_ADJUSTMENTS);
+      setDraftImageAdjustments(DEFAULT_IMAGE_ADJUSTMENTS);
+    }, []);
+
+    const handleCropAspectChange = useCallback((aspectId: CropAspectId) => {
+      setCropSettings({
+        aspectId,
+        offsetX: 0,
+        offsetY: 0,
+        zoom: 0,
+      });
+    }, []);
+
+    const handleCropOffsetChange = useCallback(
+      (axis: "offsetX" | "offsetY" | "zoom", value: number) => {
+        setCropSettings((currentSettings) => ({
+          ...currentSettings,
+          [axis]: value,
+        }));
+      },
+      [],
+    );
+
+    const resetCropSettings = useCallback(() => {
+      setCropSettings(DEFAULT_CROP_SETTINGS);
+    }, []);
+
+    const editorStage =
+      photoUrl && image ? (
+        <Stage
+          ref={stageRef}
+          aria-label={photoName ?? "選んだ写真"}
+          className="konva-stage"
+          width={stageSize.width}
+          height={stageSize.height}
+          onMouseDown={(event) => {
+            if (event.target === event.target.getStage()) {
+              setSelectedStampId(null);
+            }
+          }}
+          onTap={(event) => {
+            if (ignoreNextTapRef.current) {
+              ignoreNextTapRef.current = false;
+              return;
+            }
+
+            if (event.target === event.target.getStage()) {
+              setSelectedStampId(null);
+            }
+          }}
+          onTouchStart={(event) => {
+            handleStageTouchStart(event);
+          }}
+          onTouchMove={handleStageTouchMove}
+          onTouchEnd={handleStageTouchEnd}
+          onTouchCancel={handleStageTouchEnd}
+        >
+          <Layer>
+            <KonvaImage
+              image={adjustedImage ?? image}
+              crop={cropRect ?? undefined}
+              preventDefault={false}
+              width={stageSize.width}
+              height={stageSize.height}
+              onMouseDown={() => {
+                setSelectedStampId(null);
+              }}
+              onTap={() => {
+                if (ignoreNextTapRef.current) {
+                  ignoreNextTapRef.current = false;
+                  return;
+                }
+
+                setSelectedStampId(null);
+              }}
+            />
+            {stamps.map((stamp) => (
+              <EmojiStampNode
+                emojiDesignId={emojiDesignId}
+                isSelected={stamp.id === selectedStampId}
+                key={stamp.id}
+                stamp={stamp}
+                onChange={updateStamp}
+                onSelect={setSelectedStampId}
+              />
+            ))}
+          </Layer>
+        </Stage>
+      ) : null;
+
     useImperativeHandle(
       ref,
       () => ({
@@ -384,11 +601,15 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
           await waitForNextPaint();
 
           return stageToPngBlob(stageRef.current, {
-            pixelRatio: getExportPixelRatio(image, stageSize, quality),
+            pixelRatio: getExportPixelRatio(
+              cropRect ?? getCropRect(image, cropSettings),
+              stageSize,
+              quality,
+            ),
           });
         },
       }),
-      [image, stageSize],
+      [cropRect, cropSettings, image, stageSize],
     );
 
     return (
@@ -404,66 +625,26 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
 
         <div className="canvas-frame" ref={frameRef}>
           {photoUrl && image ? (
-            <Stage
-              ref={stageRef}
-              aria-label={photoName ?? "選んだ写真"}
-              className="konva-stage"
-              width={stageSize.width}
-              height={stageSize.height}
-              onMouseDown={(event) => {
-                if (event.target === event.target.getStage()) {
-                  setSelectedStampId(null);
-                }
-              }}
-              onTap={(event) => {
-                if (ignoreNextTapRef.current) {
-                  ignoreNextTapRef.current = false;
-                  return;
-                }
-
-                if (event.target === event.target.getStage()) {
-                  setSelectedStampId(null);
-                }
-              }}
-              onTouchStart={(event) => {
-                handleStageTouchStart(event);
-              }}
-              onTouchMove={handleStageTouchMove}
-              onTouchEnd={handleStageTouchEnd}
-              onTouchCancel={handleStageTouchEnd}
-            >
-              <Layer>
-                <KonvaImage
-                  image={image}
-                  preventDefault={false}
-                  width={stageSize.width}
-                  height={stageSize.height}
-                  onMouseDown={() => setSelectedStampId(null)}
-                  onTap={() => {
-                    if (ignoreNextTapRef.current) {
-                      ignoreNextTapRef.current = false;
-                      return;
-                    }
-
-                    setSelectedStampId(null);
-                  }}
-                />
-                {stamps.map((stamp) => (
-                  <EmojiStampNode
-                    emojiDesignId={emojiDesignId}
-                    isSelected={stamp.id === selectedStampId}
-                    key={stamp.id}
-                    stamp={stamp}
-                    onChange={updateStamp}
-                    onSelect={setSelectedStampId}
-                  />
-                ))}
-              </Layer>
-            </Stage>
+            editorStage
           ) : (
             <CanvasStatus isError={hasError} isLoading={isLoading} />
           )}
         </div>
+
+        {image ? (
+          <ImageAdjustmentControls
+            adjustments={draftImageAdjustments}
+            cropSettings={cropSettings}
+            isOpen={isImageAdjustmentOpen}
+            onApplyChange={applyImageAdjustmentChange}
+            onChange={handleImageAdjustmentChange}
+            onCropAspectChange={handleCropAspectChange}
+            onCropOffsetChange={handleCropOffsetChange}
+            onOpenChange={setIsImageAdjustmentOpen}
+            onResetCrop={resetCropSettings}
+            onReset={resetImageAdjustments}
+          />
+        ) : null}
 
         {selectedStampId ? (
           <div className="selected-stamp-toolbar" aria-label="選択中スタンプ操作">
@@ -529,6 +710,189 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
     );
   },
 );
+
+type ImageAdjustmentControlsProps = {
+  adjustments: ImageAdjustments;
+  cropSettings: CropSettings;
+  isOpen: boolean;
+  onApplyChange: (adjustmentId: keyof ImageAdjustments, value: number) => void;
+  onChange: (adjustmentId: keyof ImageAdjustments, value: number) => void;
+  onCropAspectChange: (aspectId: CropAspectId) => void;
+  onCropOffsetChange: (
+    axis: "offsetX" | "offsetY" | "zoom",
+    value: number,
+  ) => void;
+  onOpenChange: (isOpen: boolean) => void;
+  onReset: () => void;
+  onResetCrop: () => void;
+};
+
+function ImageAdjustmentControls({
+  adjustments,
+  cropSettings,
+  isOpen,
+  onApplyChange,
+  onChange,
+  onCropAspectChange,
+  onCropOffsetChange,
+  onOpenChange,
+  onReset,
+  onResetCrop,
+}: ImageAdjustmentControlsProps) {
+  const hasAdjustment = IMAGE_ADJUSTMENT_CONTROLS.some(
+    (control) => adjustments[control.id] !== 0,
+  );
+  const hasCropAdjustment =
+    cropSettings.aspectId !== "original" ||
+    cropSettings.offsetX !== 0 ||
+    cropSettings.offsetY !== 0 ||
+    cropSettings.zoom !== 0;
+  const hasAnyAdjustment = hasAdjustment || hasCropAdjustment;
+
+  return (
+    <details
+      className="image-adjustment-panel"
+      open={isOpen}
+      onToggle={(event) => onOpenChange(event.currentTarget.open)}
+    >
+      <summary className="image-adjustment-summary-row">
+        <span className="image-adjustment-summary-icon" aria-hidden="true">
+          <SlidersHorizontal size={18} />
+        </span>
+        <div className="image-adjustment-summary-copy">
+          <p className="image-adjustment-title">写真を調整</p>
+        </div>
+        <span className="image-adjustment-summary-status">
+          {isOpen ? "調整中" : hasAnyAdjustment ? "調整済み" : "未調整"}
+        </span>
+        <ChevronDown
+          aria-hidden="true"
+          className="image-adjustment-chevron"
+          size={18}
+        />
+      </summary>
+      <div className="image-adjustment-body">
+        <div className="image-adjustment-actions">
+          <button
+            className="image-adjustment-reset"
+            disabled={!hasCropAdjustment}
+            type="button"
+            onClick={onResetCrop}
+          >
+            切り抜きをリセット
+          </button>
+          <button
+            className="image-adjustment-reset"
+            disabled={!hasAdjustment}
+            type="button"
+            onClick={onReset}
+          >
+            色調整をリセット
+          </button>
+        </div>
+        <div className="crop-controls">
+          <label className="crop-control">
+            <span className="image-adjustment-label">
+              <span>切り抜き</span>
+            </span>
+            <select
+              className="crop-aspect-select"
+              value={cropSettings.aspectId}
+              onChange={(event) =>
+                onCropAspectChange(event.currentTarget.value as CropAspectId)
+              }
+            >
+              {CROP_ASPECT_OPTIONS.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="image-adjustment-control">
+            <span className="image-adjustment-label">
+              <span>拡大</span>
+              <output>{formatAdjustmentValue(cropSettings.zoom)}</output>
+            </span>
+            <input
+              max={50}
+              min={0}
+              step={1}
+              type="range"
+              value={cropSettings.zoom}
+              onChange={(event) =>
+                onCropOffsetChange("zoom", Number(event.currentTarget.value))
+              }
+            />
+          </label>
+          <label className="image-adjustment-control">
+            <span className="image-adjustment-label">
+              <span>左右位置</span>
+              <output>{formatAdjustmentValue(cropSettings.offsetX)}</output>
+            </span>
+            <input
+              disabled={cropSettings.aspectId === "original"}
+              max={50}
+              min={-50}
+              step={1}
+              type="range"
+              value={cropSettings.offsetX}
+              onChange={(event) =>
+                onCropOffsetChange("offsetX", Number(event.currentTarget.value))
+              }
+            />
+          </label>
+          <label className="image-adjustment-control">
+            <span className="image-adjustment-label">
+              <span>上下位置</span>
+              <output>{formatAdjustmentValue(cropSettings.offsetY)}</output>
+            </span>
+            <input
+              disabled={cropSettings.aspectId === "original"}
+              max={50}
+              min={-50}
+              step={1}
+              type="range"
+              value={cropSettings.offsetY}
+              onChange={(event) =>
+                onCropOffsetChange("offsetY", Number(event.currentTarget.value))
+              }
+            />
+          </label>
+        </div>
+        <div className="image-adjustment-controls">
+          {IMAGE_ADJUSTMENT_CONTROLS.map((control) => (
+            <label className="image-adjustment-control" key={control.id}>
+              <span className="image-adjustment-label">
+                <span>{control.label}</span>
+                <output>{formatAdjustmentValue(adjustments[control.id])}</output>
+              </span>
+              <input
+                max={50}
+                min={-50}
+                step={1}
+                type="range"
+                value={adjustments[control.id]}
+                onChange={(event) =>
+                  onChange(control.id, Number(event.currentTarget.value))
+                }
+                onMouseUp={(event) =>
+                  onApplyChange(control.id, Number(event.currentTarget.value))
+                }
+                onTouchEnd={(event) =>
+                  onApplyChange(control.id, Number(event.currentTarget.value))
+                }
+                onKeyUp={(event) =>
+                  onApplyChange(control.id, Number(event.currentTarget.value))
+                }
+              />
+            </label>
+          ))}
+        </div>
+      </div>
+    </details>
+  );
+}
 
 type EmojiStampNodeProps = {
   emojiDesignId: EmojiDesignId;
@@ -837,14 +1201,14 @@ function waitForNextPaint() {
 }
 
 function getExportPixelRatio(
-  image: HTMLImageElement,
+  cropRect: CropRect,
   stageSize: CanvasSize,
   quality: ExportQualityOption,
 ) {
   const originalPixelRatio = Math.max(
     1,
-    image.naturalWidth / stageSize.width,
-    image.naturalHeight / stageSize.height,
+    cropRect.width / stageSize.width,
+    cropRect.height / stageSize.height,
   );
 
   if (!quality.maxLongSide) {
@@ -855,6 +1219,60 @@ function getExportPixelRatio(
   const cappedPixelRatio = quality.maxLongSide / stageLongSide;
 
   return Math.max(1, Math.min(originalPixelRatio, cappedPixelRatio));
+}
+
+function getCropRect(
+  image: HTMLImageElement,
+  cropSettings: CropSettings,
+): CropRect {
+  const imageWidth = image.naturalWidth || image.width;
+  const imageHeight = image.naturalHeight || image.height;
+  const targetRatio =
+    CROP_ASPECT_OPTIONS.find((option) => option.id === cropSettings.aspectId)
+      ?.ratio ?? null;
+
+  if (!targetRatio) {
+    const zoomScale = 1 + cropSettings.zoom / 100;
+    const width = imageWidth / zoomScale;
+    const height = imageHeight / zoomScale;
+    const maxX = imageWidth - width;
+    const maxY = imageHeight - height;
+    const x = (maxX / 2) * (1 + cropSettings.offsetX / 50);
+    const y = (maxY / 2) * (1 + cropSettings.offsetY / 50);
+
+    return {
+      x: clamp(x, 0, maxX),
+      y: clamp(y, 0, maxY),
+      width,
+      height,
+    };
+  }
+
+  const imageRatio = imageWidth / imageHeight;
+  let width = imageWidth;
+  let height = imageHeight;
+
+  if (imageRatio > targetRatio) {
+    width = imageHeight * targetRatio;
+  } else {
+    height = imageWidth / targetRatio;
+  }
+
+  const zoomScale = 1 + cropSettings.zoom / 100;
+  width /= zoomScale;
+  height /= zoomScale;
+
+  const maxX = imageWidth - width;
+  const maxY = imageHeight - height;
+  const x = (maxX / 2) * (1 + cropSettings.offsetX / 50);
+  const y = (maxY / 2) * (1 + cropSettings.offsetY / 50);
+
+  return {
+    x: clamp(x, 0, maxX),
+    y: clamp(y, 0, maxY),
+    width,
+    height,
+  };
 }
 
 function getTouchGeometry(event: Konva.KonvaEventObject<TouchEvent>) {
@@ -892,6 +1310,95 @@ function getStageTouchPoint(stage: Konva.Stage, touch: Touch): TouchPoint {
 
 function radiansToDegrees(radians: number) {
   return (radians * 180) / Math.PI;
+}
+
+function applyImageAdjustments(
+  image: HTMLImageElement,
+  adjustments: ImageAdjustments,
+) {
+  if (isDefaultImageAdjustment(adjustments)) {
+    return image;
+  }
+
+  const canvas = document.createElement("canvas");
+  const width = image.naturalWidth || image.width;
+  const height = image.naturalHeight || image.height;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+
+  canvas.width = width;
+  canvas.height = height;
+
+  if (!context) {
+    return image;
+  }
+
+  context.drawImage(image, 0, 0, width, height);
+
+  const imageData = context.getImageData(0, 0, width, height);
+  const data = imageData.data;
+  const brightness = adjustments.brightness / 100;
+  const contrast = 1 + adjustments.contrast / 100;
+  const saturation = 1 + adjustments.saturation / 100;
+  const highlights = adjustments.highlights / 100;
+  const shadows = adjustments.shadows / 100;
+
+  for (let index = 0; index < data.length; index += 4) {
+    let red = data[index] / 255;
+    let green = data[index + 1] / 255;
+    let blue = data[index + 2] / 255;
+
+    red = (red - 0.5) * contrast + 0.5 + brightness;
+    green = (green - 0.5) * contrast + 0.5 + brightness;
+    blue = (blue - 0.5) * contrast + 0.5 + brightness;
+
+    const luminance = red * 0.2126 + green * 0.7152 + blue * 0.0722;
+    const highlightWeight = smoothStep(0.45, 1, luminance);
+    const shadowWeight = 1 - smoothStep(0, 0.55, luminance);
+    const toneLift = highlights * highlightWeight + shadows * shadowWeight;
+
+    red += toneLift;
+    green += toneLift;
+    blue += toneLift;
+
+    const adjustedLuminance = red * 0.2126 + green * 0.7152 + blue * 0.0722;
+    red = adjustedLuminance + (red - adjustedLuminance) * saturation;
+    green = adjustedLuminance + (green - adjustedLuminance) * saturation;
+    blue = adjustedLuminance + (blue - adjustedLuminance) * saturation;
+
+    data[index] = Math.round(clamp01(red) * 255);
+    data[index + 1] = Math.round(clamp01(green) * 255);
+    data[index + 2] = Math.round(clamp01(blue) * 255);
+  }
+
+  context.putImageData(imageData, 0, 0);
+  return canvas;
+}
+
+function formatAdjustmentValue(value: number) {
+  if (value > 0) {
+    return `+${value}`;
+  }
+
+  return String(value);
+}
+
+function isDefaultImageAdjustment(adjustments: ImageAdjustments) {
+  return IMAGE_ADJUSTMENT_CONTROLS.every(
+    (control) => adjustments[control.id] === 0,
+  );
+}
+
+function smoothStep(edge0: number, edge1: number, value: number) {
+  const x = clamp01((value - edge0) / (edge1 - edge0));
+  return x * x * (3 - 2 * x);
+}
+
+function clamp01(value: number) {
+  return Math.min(1, Math.max(0, value));
+}
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value));
 }
 
 function getStampNodeId(stampId: string) {
