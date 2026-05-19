@@ -281,6 +281,14 @@ p {
   touch-action: pan-y;
 }
 
+.output-preview-label {
+  margin-bottom: -4px;
+  color: #245941;
+  font-size: 0.78rem;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
 .konva-stage {
   overflow: hidden;
   border-radius: 8px;
@@ -299,7 +307,7 @@ p {
 
 .precision-edit-button {
   min-height: 44px;
-  background: #3d5149;
+  background: #2f7d5f;
 }
 
 .precision-edit-modal {
@@ -324,6 +332,19 @@ p {
   padding: 0 12px;
 }
 
+.precision-edit-heading-copy {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.precision-edit-heading-copy p {
+  color: #66706a;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
 .precision-edit-close-button {
   min-height: 42px;
   padding: 0 16px;
@@ -344,6 +365,7 @@ p {
 
 .precision-edit-footer {
   display: grid;
+  grid-template-rows: 46px 44px;
   gap: 8px;
   padding: 0 12px;
 }
@@ -354,13 +376,19 @@ p {
 }
 
 .precision-edit-hint {
+  display: grid;
+  min-height: 44px;
+  height: 44px;
+  place-items: center;
+  overflow: hidden;
   padding: 10px 12px;
   border: 1px solid #d8ddd6;
   border-radius: 8px;
   background: #fffefa;
   color: #27342f;
-  font-size: 0.8rem;
+  font-size: 0.76rem;
   font-weight: 700;
+  text-align: center;
 }
 
 .editor-status {
@@ -396,6 +424,7 @@ p {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
+  min-height: 44px;
 }
 
 .layer-order-button {
@@ -461,7 +490,7 @@ p {
 .image-adjustment-body {
   display: grid;
   gap: 10px;
-  padding: 0 10px 10px;
+  padding: 12px 10px 10px;
 }
 
 .image-adjustment-actions {
@@ -469,6 +498,7 @@ p {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
+  margin-top: 2px;
 }
 
 .image-adjustment-reset {
@@ -749,7 +779,7 @@ p {
 
 .share-panel {
   display: grid;
-  gap: 10px;
+  gap: 12px;
   width: min(100%, 520px);
   margin: 0 auto;
   padding: 16px;
@@ -777,26 +807,24 @@ p {
 .share-guidance strong {
   color: #173d2c;
   font-size: 0.88rem;
+  font-weight: 700;
 }
 
-.share-guidance span {
+.share-guidance p {
   font-size: 0.8rem;
   line-height: 1.45;
 }
 
 .export-quality-settings {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 10px;
-  align-items: start;
+  gap: 4px;
   padding: 2px 0 4px;
 }
 
 .export-quality-label {
   color: #27342f;
-  font-size: 0.86rem;
+  font-size: 0.78rem;
   font-weight: 700;
-  line-height: 44px;
 }
 
 .export-quality-control {

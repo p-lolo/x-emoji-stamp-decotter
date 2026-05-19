@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  type MouseEvent as ReactMouseEvent,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -69,6 +70,8 @@ type ImageAdjustments = {
   shadows: number;
 };
 
+type ImageAdjustmentPanelId = "crop" | "tone" | null;
+
 type CropAspectId = "original" | "square" | "portrait45" | "portrait34" | "wide";
 
 type CropSettings = {
@@ -83,6 +86,11 @@ type CropRect = {
   y: number;
   width: number;
   height: number;
+};
+
+type CropDisplayMapping = {
+  cropRect: CropRect;
+  imageStageSize: CanvasSize;
 };
 
 type TouchPoint = {
@@ -107,6 +115,14 @@ type BaseTouchGesture = {
   startCenter: TouchPoint;
   startDistance: number;
   startScale: number;
+};
+
+type BackgroundStampDragGesture = {
+  hasMoved: boolean;
+  stampId: string;
+  startPoint: TouchPoint;
+  startX: number;
+  startY: number;
 };
 
 const FALLBACK_SIZE: CanvasSize = { width: 320, height: 240 };
@@ -163,9 +179,12 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
     const frameRef = useRef<HTMLDivElement | null>(null);
     const precisionCanvasRef = useRef<HTMLDivElement | null>(null);
     const stageRef = useRef<Konva.Stage | null>(null);
-    const previousImageStageSizeRef = useRef<CanvasSize | null>(null);
+    const previousCropDisplayMappingRef =
+      useRef<CropDisplayMapping | null>(null);
     const touchGestureRef = useRef<StampTouchGesture | null>(null);
     const baseTouchGestureRef = useRef<BaseTouchGesture | null>(null);
+    const backgroundStampDragRef =
+      useRef<BackgroundStampDragGesture | null>(null);
     const precisionSettleAnimationRef = useRef<number | null>(null);
     const ignoreNextTapRef = useRef(false);
     const [frameWidth, setFrameWidth] = useState(FALLBACK_SIZE.width);
@@ -181,7 +200,8 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
       useState<ImageAdjustments>(DEFAULT_IMAGE_ADJUSTMENTS);
     const [cropSettings, setCropSettings] =
       useState<CropSettings>(DEFAULT_CROP_SETTINGS);
-    const [isImageAdjustmentOpen, setIsImageAdjustmentOpen] = useState(false);
+    const [openImageAdjustmentPanel, setOpenImageAdjustmentPanel] =
+      useState<ImageAdjustmentPanelId>(null);
     const [isLoading, setIsLoading] = useState(false);
     const [hasError, setHasError] = useState(false);
     const [stamps, setStamps] = useState<EmojiStamp[]>([]);
@@ -225,7 +245,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
       setImageAdjustments(DEFAULT_IMAGE_ADJUSTMENTS);
       setDraftImageAdjustments(DEFAULT_IMAGE_ADJUSTMENTS);
       setCropSettings(DEFAULT_CROP_SETTINGS);
-      setIsImageAdjustmentOpen(false);
+      setOpenImageAdjustmentPanel(null);
 
       if (!photoUrl) {
         setImage(null);
@@ -432,30 +452,53 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
     );
 
     useEffect(() => {
-      const previousImageStageSize = previousImageStageSizeRef.current;
-      previousImageStageSizeRef.current = imageStageSize;
+      if (!cropRect) {
+        previousCropDisplayMappingRef.current = null;
+        return;
+      }
+
+      const nextMapping = { cropRect, imageStageSize };
+      const previousMapping = previousCropDisplayMappingRef.current;
+      previousCropDisplayMappingRef.current = nextMapping;
 
       if (
-        !previousImageStageSize ||
-        previousImageStageSize.width === imageStageSize.width &&
-        previousImageStageSize.height === imageStageSize.height
+        !previousMapping ||
+        previousMapping.cropRect.x === cropRect.x &&
+        previousMapping.cropRect.y === cropRect.y &&
+        previousMapping.cropRect.width === cropRect.width &&
+        previousMapping.cropRect.height === cropRect.height &&
+        previousMapping.imageStageSize.width === imageStageSize.width &&
+        previousMapping.imageStageSize.height === imageStageSize.height
       ) {
         return;
       }
 
-      const scaleX = imageStageSize.width / previousImageStageSize.width;
-      const scaleY = imageStageSize.height / previousImageStageSize.height;
-      const scale = Math.min(scaleX, scaleY);
+      const previousPixelsPerSource =
+        previousMapping.imageStageSize.width / previousMapping.cropRect.width;
+      const nextPixelsPerSource = imageStageSize.width / cropRect.width;
+      const scale = nextPixelsPerSource / previousPixelsPerSource;
 
       setStamps((currentStamps) =>
         currentStamps.map((stamp) => ({
           ...stamp,
           scale: stamp.scale * scale,
-          x: stamp.x * scaleX,
-          y: stamp.y * scaleY,
+          x:
+            ((previousMapping.cropRect.x +
+              (stamp.x / previousMapping.imageStageSize.width) *
+                previousMapping.cropRect.width -
+              cropRect.x) /
+              cropRect.width) *
+            imageStageSize.width,
+          y:
+            ((previousMapping.cropRect.y +
+              (stamp.y / previousMapping.imageStageSize.height) *
+                previousMapping.cropRect.height -
+              cropRect.y) /
+              cropRect.height) *
+            imageStageSize.height,
         })),
       );
-    }, [imageStageSize]);
+    }, [cropRect, imageStageSize]);
 
     const updateStamp = useCallback(
       (id: string, patch: Partial<Omit<EmojiStamp, "id" | "emoji">>) => {
@@ -600,12 +643,80 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
       cancelPrecisionSettleAnimation();
       setIsPrecisionEditOpen(false);
       setPrecisionView(DEFAULT_PRECISION_VIEW);
+      setSelectedStampId(null);
     }, [cancelPrecisionSettleAnimation]);
+
+    const startBackgroundStampDrag = useCallback(
+      (target: Konva.Node, point: TouchPoint | null) => {
+        if (
+          !isPrecisionEditOpen ||
+          !selectedStampId ||
+          !point ||
+          !isBackgroundTarget(target)
+        ) {
+          return;
+        }
+
+        const selectedStamp = stamps.find(
+          (stamp) => stamp.id === selectedStampId,
+        );
+
+        if (!selectedStamp) {
+          return;
+        }
+
+        backgroundStampDragRef.current = {
+          hasMoved: false,
+          stampId: selectedStamp.id,
+          startPoint: point,
+          startX: selectedStamp.x,
+          startY: selectedStamp.y,
+        };
+      },
+      [isPrecisionEditOpen, selectedStampId, stamps],
+    );
+
+    const moveBackgroundStampDrag = useCallback(
+      (point: TouchPoint | null) => {
+        const gesture = backgroundStampDragRef.current;
+
+        if (!gesture || !point) {
+          return;
+        }
+
+        const deltaX = point.x - gesture.startPoint.x;
+        const deltaY = point.y - gesture.startPoint.y;
+
+        if (!gesture.hasMoved && Math.hypot(deltaX, deltaY) < 4) {
+          return;
+        }
+
+        gesture.hasMoved = true;
+        ignoreNextTapRef.current = true;
+
+        updateStamp(gesture.stampId, {
+          x: gesture.startX + deltaX / editorViewScale,
+          y: gesture.startY + deltaY / editorViewScale,
+        });
+      },
+      [editorViewScale, updateStamp],
+    );
+
+    const endBackgroundStampDrag = useCallback(() => {
+      backgroundStampDragRef.current = null;
+    }, []);
 
     const handleStageTouchStart = useCallback(
       (event: Konva.KonvaEventObject<TouchEvent>) => {
         if (event.evt.touches.length < 2) {
           touchGestureRef.current = null;
+          const stage = event.target.getStage();
+          startBackgroundStampDrag(
+            event.target,
+            stage && event.evt.touches.length === 1
+              ? getStageTouchPoint(stage, event.evt.touches[0])
+              : null,
+          );
           return;
         }
 
@@ -673,6 +784,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
         precisionView.x,
         precisionView.y,
         selectedStampId,
+        startBackgroundStampDrag,
         stamps,
       ],
     );
@@ -681,6 +793,19 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
       (event: Konva.KonvaEventObject<TouchEvent>) => {
         const gesture = touchGestureRef.current;
         const baseGesture = baseTouchGestureRef.current;
+
+        if (event.evt.touches.length === 1) {
+          const stage = event.target.getStage();
+          moveBackgroundStampDrag(
+            stage ? getStageTouchPoint(stage, event.evt.touches[0]) : null,
+          );
+
+          if (backgroundStampDragRef.current?.hasMoved) {
+            event.evt.preventDefault();
+          }
+
+          return;
+        }
 
         if ((!gesture && !baseGesture) || event.evt.touches.length < 2) {
           return;
@@ -735,7 +860,14 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
             (touchGeometry.center.y - gesture.startCenter.y) / editorViewScale,
         });
       },
-      [contentOffset.x, contentOffset.y, editorViewScale, precisionBaseScale, updateStamp],
+      [
+        contentOffset.x,
+        contentOffset.y,
+        editorViewScale,
+        moveBackgroundStampDrag,
+        precisionBaseScale,
+        updateStamp,
+      ],
     );
 
     const handleStageTouchEnd = useCallback(
@@ -747,13 +879,14 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
 
           touchGestureRef.current = null;
           baseTouchGestureRef.current = null;
+          endBackgroundStampDrag();
 
           if (shouldSettleBaseView) {
             settlePrecisionView(precisionView);
           }
         }
       },
-      [precisionView, settlePrecisionView],
+      [endBackgroundStampDrag, precisionView, settlePrecisionView],
     );
 
     const handleEmojiDesignSelected = useCallback((designId: EmojiDesignId) => {
@@ -822,7 +955,25 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
           width={stageSize.width}
           height={stageSize.height}
           onMouseDown={(event) => {
-            if (event.target === event.target.getStage()) {
+            startBackgroundStampDrag(
+              event.target,
+              getStagePointerPoint(event.target.getStage()),
+            );
+          }}
+          onMouseMove={(event) => {
+            moveBackgroundStampDrag(
+              getStagePointerPoint(event.target.getStage()),
+            );
+          }}
+          onMouseUp={endBackgroundStampDrag}
+          onMouseLeave={endBackgroundStampDrag}
+          onClick={(event) => {
+            if (ignoreNextTapRef.current) {
+              ignoreNextTapRef.current = false;
+              return;
+            }
+
+            if (isBackgroundTarget(event.target)) {
               setSelectedStampId(null);
             }
           }}
@@ -832,7 +983,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
               return;
             }
 
-            if (event.target === event.target.getStage()) {
+            if (isBackgroundTarget(event.target)) {
               setSelectedStampId(null);
             }
           }}
@@ -863,22 +1014,12 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
               preventDefault={false}
               width={imageStageSize.width}
               height={imageStageSize.height}
-              onMouseDown={() => {
-                setSelectedStampId(null);
-              }}
-              onTap={() => {
-                if (ignoreNextTapRef.current) {
-                  ignoreNextTapRef.current = false;
-                  return;
-                }
-
-                setSelectedStampId(null);
-              }}
             />
             {stamps.map((stamp) => (
               <EmojiStampNode
                 emojiDesignId={emojiDesignId}
-                isSelected={stamp.id === selectedStampId}
+                isEditable={isPrecisionEditOpen}
+                isSelected={isPrecisionEditOpen && stamp.id === selectedStampId}
                 key={stamp.id}
                 stamp={stamp}
                 onChange={updateStamp}
@@ -917,12 +1058,15 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
         <div className="editor-heading">
           <div>
             <p className="step-label">STEP 2</p>
-            <h2 id="editor-title">スタンプをのせる</h2>
-            <p>絵文字はドラッグ、ピンチ、回転で調整できます。</p>
+            <h2 id="editor-title">写真に絵文字スタンプを追加</h2>
+            <p>絵文字スタンプの追加や位置調整は、編集画面で行えます。</p>
           </div>
         </div>
 
 
+        {image && !isPrecisionEditOpen ? (
+          <p className="output-preview-label">プレビュー</p>
+        ) : null}
         <div className="canvas-frame" ref={frameRef}>
           {photoUrl && image ? (
             isPrecisionEditOpen ? (
@@ -941,14 +1085,19 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
             type="button"
             onClick={openPrecisionEdit}
           >
-            画面いっぱいで細かく編集
+            絵文字スタンプを編集する
           </button>
         ) : null}
 
         {isPrecisionEditOpen ? (
           <div className="precision-edit-modal" role="dialog" aria-modal="true">
             <div className="precision-edit-header">
-              <h2>細かく編集</h2>
+              <div className="precision-edit-heading-copy">
+                <h2>絵文字スタンプを編集</h2>
+                <p>
+                  2本指で写真を拡大・移動。絵文字スタンプを選ぶと位置調整できます。
+                </p>
+              </div>
               <button
                 className="precision-edit-close-button"
                 type="button"
@@ -968,7 +1117,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
                 onClick={() => setIsEmojiSheetOpen(true)}
               >
                 <SmilePlus aria-hidden="true" size={18} />
-                絵文字を追加
+                絵文字スタンプを追加
               </button>
               {selectedStampId ? (
                 <div className="selected-stamp-toolbar" aria-label="選択中スタンプ操作">
@@ -999,7 +1148,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
                 </div>
               ) : (
                 <p className="precision-edit-hint">
-                  2本指で写真を拡大・移動できます。スタンプをタップすると位置調整できます。
+                  背景ドラッグで選択中の絵文字スタンプを移動
                 </p>
               )}
             </div>
@@ -1010,44 +1159,15 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
           <ImageAdjustmentControls
             adjustments={draftImageAdjustments}
             cropSettings={cropSettings}
-            isOpen={isImageAdjustmentOpen}
+            openPanel={openImageAdjustmentPanel}
             onApplyChange={applyImageAdjustmentChange}
             onChange={handleImageAdjustmentChange}
             onCropAspectChange={handleCropAspectChange}
             onCropOffsetChange={handleCropOffsetChange}
-            onOpenChange={setIsImageAdjustmentOpen}
+            onOpenPanelChange={setOpenImageAdjustmentPanel}
             onResetCrop={resetCropSettings}
             onReset={resetImageAdjustments}
           />
-        ) : null}
-
-        {selectedStampId && !isPrecisionEditOpen ? (
-          <div className="selected-stamp-toolbar" aria-label="選択中スタンプ操作">
-            <button
-              className="layer-order-button"
-              type="button"
-              onClick={() => moveSelectedStampLayer("backward")}
-            >
-              <ArrowDown aria-hidden="true" size={18} />
-              背面へ
-            </button>
-            <button
-              className="layer-order-button"
-              type="button"
-              onClick={() => moveSelectedStampLayer("forward")}
-            >
-              <ArrowUp aria-hidden="true" size={18} />
-              前面へ
-            </button>
-            <button
-              className="delete-stamp-button"
-              type="button"
-              onClick={deleteSelectedStamp}
-            >
-              <Trash2 aria-hidden="true" size={18} />
-              削除
-            </button>
-          </div>
         ) : null}
 
         {isEmojiSheetOpen ? (
@@ -1069,7 +1189,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(
 type ImageAdjustmentControlsProps = {
   adjustments: ImageAdjustments;
   cropSettings: CropSettings;
-  isOpen: boolean;
+  openPanel: ImageAdjustmentPanelId;
   onApplyChange: (adjustmentId: keyof ImageAdjustments, value: number) => void;
   onChange: (adjustmentId: keyof ImageAdjustments, value: number) => void;
   onCropAspectChange: (aspectId: CropAspectId) => void;
@@ -1077,7 +1197,7 @@ type ImageAdjustmentControlsProps = {
     axis: "offsetX" | "offsetY" | "zoom",
     value: number,
   ) => void;
-  onOpenChange: (isOpen: boolean) => void;
+  onOpenPanelChange: (panelId: ImageAdjustmentPanelId) => void;
   onReset: () => void;
   onResetCrop: () => void;
 };
@@ -1085,12 +1205,12 @@ type ImageAdjustmentControlsProps = {
 function ImageAdjustmentControls({
   adjustments,
   cropSettings,
-  isOpen,
+  openPanel,
   onApplyChange,
   onChange,
   onCropAspectChange,
   onCropOffsetChange,
-  onOpenChange,
+  onOpenPanelChange,
   onReset,
   onResetCrop,
 }: ImageAdjustmentControlsProps) {
@@ -1102,19 +1222,30 @@ function ImageAdjustmentControls({
     cropSettings.offsetX !== 0 ||
     cropSettings.offsetY !== 0 ||
     cropSettings.zoom !== 0;
+  const canMoveCrop = cropSettings.aspectId !== "original" || cropSettings.zoom > 0;
+
+  const handleSummaryClick =
+    (panelId: Exclude<ImageAdjustmentPanelId, null>) =>
+    (event: ReactMouseEvent<HTMLElement>) => {
+      event.preventDefault();
+      onOpenPanelChange(openPanel === panelId ? null : panelId);
+    };
 
   return (
+    <>
     <details
       className="image-adjustment-panel"
-      open={isOpen}
-      onToggle={(event) => onOpenChange(event.currentTarget.open)}
+      open={openPanel === "crop"}
     >
-      <summary className="image-adjustment-summary-row">
+      <summary
+        className="image-adjustment-summary-row"
+        onClick={handleSummaryClick("crop")}
+      >
         <span className="image-adjustment-summary-icon" aria-hidden="true">
           <SlidersHorizontal size={18} />
         </span>
         <div className="image-adjustment-summary-copy">
-          <p className="image-adjustment-title">写真を調整</p>
+          <p className="image-adjustment-title">切り抜き</p>
         </div>
         <ChevronDown
           aria-hidden="true"
@@ -1123,28 +1254,10 @@ function ImageAdjustmentControls({
         />
       </summary>
       <div className="image-adjustment-body">
-        <div className="image-adjustment-actions">
-          <button
-            className="image-adjustment-reset"
-            disabled={!hasCropAdjustment}
-            type="button"
-            onClick={onResetCrop}
-          >
-            切り抜きをリセット
-          </button>
-          <button
-            className="image-adjustment-reset"
-            disabled={!hasAdjustment}
-            type="button"
-            onClick={onReset}
-          >
-            色調整をリセット
-          </button>
-        </div>
         <div className="crop-controls">
           <label className="crop-control">
             <span className="image-adjustment-label">
-              <span>切り抜き</span>
+              <span>アスペクト比</span>
             </span>
             <select
               className="crop-aspect-select"
@@ -1182,7 +1295,7 @@ function ImageAdjustmentControls({
               <output>{formatAdjustmentValue(cropSettings.offsetX)}</output>
             </span>
             <input
-              disabled={cropSettings.aspectId === "original"}
+              disabled={!canMoveCrop}
               max={50}
               min={-50}
               step={1}
@@ -1199,7 +1312,7 @@ function ImageAdjustmentControls({
               <output>{formatAdjustmentValue(cropSettings.offsetY)}</output>
             </span>
             <input
-              disabled={cropSettings.aspectId === "original"}
+              disabled={!canMoveCrop}
               max={50}
               min={-50}
               step={1}
@@ -1210,7 +1323,41 @@ function ImageAdjustmentControls({
               }
             />
           </label>
+          <div className="image-adjustment-actions">
+            <button
+              className="image-adjustment-reset"
+              disabled={!hasCropAdjustment}
+              type="button"
+              onClick={onResetCrop}
+            >
+              切り抜きをリセット
+            </button>
+          </div>
         </div>
+      </div>
+    </details>
+
+    <details
+      className="image-adjustment-panel"
+      open={openPanel === "tone"}
+    >
+      <summary
+        className="image-adjustment-summary-row"
+        onClick={handleSummaryClick("tone")}
+      >
+        <span className="image-adjustment-summary-icon" aria-hidden="true">
+          <SlidersHorizontal size={18} />
+        </span>
+        <div className="image-adjustment-summary-copy">
+          <p className="image-adjustment-title">明るさ・色</p>
+        </div>
+        <ChevronDown
+          aria-hidden="true"
+          className="image-adjustment-chevron"
+          size={18}
+        />
+      </summary>
+      <div className="image-adjustment-body">
         <div className="image-adjustment-controls">
           {IMAGE_ADJUSTMENT_CONTROLS.map((control) => (
             <label className="image-adjustment-control" key={control.id}>
@@ -1239,14 +1386,26 @@ function ImageAdjustmentControls({
               />
             </label>
           ))}
+          <div className="image-adjustment-actions">
+            <button
+              className="image-adjustment-reset"
+              disabled={!hasAdjustment}
+              type="button"
+              onClick={onReset}
+            >
+              色調整をリセット
+            </button>
+          </div>
         </div>
       </div>
     </details>
+    </>
   );
 }
 
 type EmojiStampNodeProps = {
   emojiDesignId: EmojiDesignId;
+  isEditable: boolean;
   isSelected: boolean;
   stamp: EmojiStamp;
   onChange: (
@@ -1258,6 +1417,7 @@ type EmojiStampNodeProps = {
 
 function EmojiStampNode({
   emojiDesignId,
+  isEditable,
   isSelected,
   stamp,
   onChange,
@@ -1267,6 +1427,8 @@ function EmojiStampNode({
   const imageRef = useRef<Konva.Image | null>(null);
   const transformerRef = useRef<Konva.Transformer | null>(null);
   const twemojiImage = useTwemojiImage(stamp.emoji, emojiDesignId);
+  const transformerAnchorSize = clamp(stamp.scale * 16, 9, 18);
+  const transformerRotateOffset = clamp(stamp.scale * 38, 22, 44);
 
   useEffect(() => {
     const selectedNode =
@@ -1280,7 +1442,13 @@ function EmojiStampNode({
     transformerRef.current.getLayer()?.batchDraw();
   }, [emojiDesignId, isSelected, twemojiImage]);
 
-  const handleSelect = () => onSelect(stamp.id);
+  const handleSelect = () => {
+    if (!isEditable) {
+      return;
+    }
+
+    onSelect(stamp.id);
+  };
 
   const handleDragEnd = (event: Konva.KonvaEventObject<DragEvent>) => {
     onChange(stamp.id, {
@@ -1310,7 +1478,7 @@ function EmojiStampNode({
       {emojiDesignId === "twemoji" && twemojiImage ? (
         <KonvaImage
           ref={imageRef}
-          draggable
+          draggable={isEditable}
           id={getStampNodeId(stamp.id)}
           image={twemojiImage}
           width={INITIAL_STAMP_SIZE}
@@ -1331,7 +1499,7 @@ function EmojiStampNode({
       ) : (
         <Text
           ref={textRef}
-          draggable
+          draggable={isEditable}
           id={getStampNodeId(stamp.id)}
           fontSize={INITIAL_STAMP_SIZE}
           offsetX={INITIAL_STAMP_SIZE / 2}
@@ -1354,13 +1522,13 @@ function EmojiStampNode({
           ref={transformerRef}
           anchorCornerRadius={8}
           anchorFill="#ffffff"
-          anchorSize={16}
+          anchorSize={transformerAnchorSize}
           borderDash={[6, 4]}
           borderStroke="#2f7d5f"
           enabledAnchors={["top-left", "top-right", "bottom-left", "bottom-right"]}
           flipEnabled={false}
           keepRatio
-          rotateAnchorOffset={38}
+          rotateAnchorOffset={transformerRotateOffset}
           rotateEnabled
           boundBoxFunc={(oldBox, newBox) => {
             if (
@@ -1388,8 +1556,8 @@ function EmojiDesignSettings({
   onSelectDesign,
 }: EmojiDesignSettingsProps) {
   return (
-    <div className="emoji-design-settings" aria-label="絵文字の見た目">
-      <p className="emoji-design-title">絵文字の見た目</p>
+    <div className="emoji-design-settings" aria-label="絵文字スタンプの見た目">
+      <p className="emoji-design-title">絵文字スタンプの見た目</p>
       <div className="emoji-design-options">
         {EMOJI_DESIGNS.map((design) => (
           <button
@@ -1463,8 +1631,8 @@ function EmojiStampSheet({
       >
         <div className="emoji-sheet-header">
           <div>
-            <h2>絵文字を選ぶ</h2>
-            <p>タップすると写真の中央に追加されます。</p>
+            <h2>絵文字スタンプを選ぶ</h2>
+            <p>タップすると写真に追加されます。</p>
           </div>
           <button className="emoji-sheet-close-button" type="button" onClick={onClose}>
             <X aria-hidden="true" size={20} />
@@ -1474,7 +1642,7 @@ function EmojiStampSheet({
           selectedDesignId={selectedDesignId}
           onSelectDesign={onSelectDesign}
         />
-        <div className="emoji-category-tabs" aria-label="絵文字カテゴリ">
+        <div className="emoji-category-tabs" aria-label="絵文字スタンプカテゴリ">
           {EMOJI_CATEGORIES.map((category) => (
             <button
               className={
@@ -1490,7 +1658,7 @@ function EmojiStampSheet({
             </button>
           ))}
         </div>
-        <div className="emoji-grid" aria-label={`${activeCategory.id}の絵文字`}>
+        <div className="emoji-grid" aria-label={`${activeCategory.id}の絵文字スタンプ`}>
           {shouldShowAllEmojiSections
             ? ALL_EMOJI_SECTIONS.map((section) => (
                 <div className="emoji-section" key={section.id}>
@@ -1665,6 +1833,18 @@ function getStageTouchPoint(stage: Konva.Stage, touch: Touch): TouchPoint {
     x: (touch.clientX - stageRect.left) * scaleX,
     y: (touch.clientY - stageRect.top) * scaleY,
   };
+}
+
+function getStagePointerPoint(stage: Konva.Stage | null): TouchPoint | null {
+  if (!stage) {
+    return null;
+  }
+
+  return stage.getPointerPosition();
+}
+
+function isBackgroundTarget(target: Konva.Node) {
+  return !getStampIdFromTarget(target);
 }
 
 function radiansToDegrees(radians: number) {

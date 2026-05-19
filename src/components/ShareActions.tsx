@@ -45,14 +45,13 @@ export function ShareActions({
       <div className="share-copy">
         <p className="step-label">STEP 3</p>
         <h2 id="share-title">保存・共有</h2>
-        <p>{guidance.description}</p>
       </div>
 
       <div className="export-quality-settings">
-        <label className="export-quality-label" htmlFor="export-quality">
-          画質
-        </label>
         <div className="export-quality-control">
+          <label className="export-quality-label" htmlFor="export-quality">
+            画質
+          </label>
           <select
             className="export-quality-select"
             id="export-quality"
@@ -112,9 +111,7 @@ export function ShareActions({
 
       <div className="share-guidance" aria-live="polite">
         <strong>{guidance.title}</strong>
-        <span>
-          Xに投稿したいときは、共有シートでXを選ぶか、保存した画像をXアプリで選んでください。
-        </span>
+        <p>{guidance.description}</p>
       </div>
       {infoMessage ? <p className="info-message">{infoMessage}</p> : null}
       {errorMessage ? <p className="error-message">{errorMessage}</p> : null}
